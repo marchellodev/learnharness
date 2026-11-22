@@ -7,6 +7,7 @@ import { usePlugins } from "./plugins";
 import { PluginSubmissionRunner, SubmissionModelEpoch, type SubmissionAttempt } from "./plugin-submission-runner";
 import { submissionImages, type BuiltinSubmissionCapture, type PrepareBuiltinSubmission, type PrepareThinkingSubmission, type PreparePluginQuestionSubmission, type PreparePluginProblemSubmission } from "./plugin-submission-adapters";
 import { SubmittedImages } from "./submitted-images";
+import { useDraftPhotos, type DraftPhoto, type DraftPhotos } from "./draft-photos";
 import { usePageSurfaceBoundary, SurfaceRegion } from "./plugin-surfaces";
 import { findSurfaceBoundary } from "./plugin-surface-targets";
 import { scheduleOpeningSubmission } from "./plugin-submission-opening";
@@ -710,6 +711,11 @@ export function Chat({
 	const recordComposerText = useCallback((v: string) => {
 		textRef.current = v; composerEditRevision.current++;
 	}, []);
+	// Photos of written work waiting in the composer / the practice box
+	// (components/draft-photos.tsx): captured with the text, dropped once
+	// the server accepts the submission that carried them.
+	const replyPhotos = useDraftPhotos();
+	const thinkingPhotos = useDraftPhotos();
 	// Saved slot completeness is live, but the session's selected route
 	// comes from its own ordinary model control, never today's Strong pin.
 	const { catalog, configured, zeroKeys } = useModelSetup(initialConfigured);
@@ -772,12 +778,12 @@ export function Chat({
 	const prepareThinking: PrepareThinkingSubmission = (capture, clear) => {
 		const target = thinkingTarget();
 		if (!target || busyRef.current || compacting) return;
-		let captured = "";
-		void runSubmission(target, () => ({ type: "thinking", content: { text: captured = capture(), images: [] } }), () => !busyRef.current && JSON.stringify(activeProblemOccurrenceOf(submissionLive.current.nativeMessages)) === JSON.stringify(target.problem.occurrence), async (prepared, attempt) => {
+		let captured = "", sentPhotos: DraftPhoto[] = [];
+		void runSubmission(target, () => ({ type: "thinking", content: { text: captured = capture(), images: sentPhotos = thinkingPhotos.snapshot() } }), () => !busyRef.current && JSON.stringify(activeProblemOccurrenceOf(submissionLive.current.nativeMessages)) === JSON.stringify(target.problem.occurrence), async (prepared, attempt) => {
 			if (prepared.type !== "thinking") return false;
 			if (!prepared.content.text.trim() && !prepared.content.images.length) throw new Error("Thinking text or images are required. Your input has been kept.");
 			attempt.deliver();
-			return send({ type: "thinking", problemCallId: target.problem.occurrence.toolCallId, occurrence: target.problem.occurrence, text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) }, () => { clear(captured); attempt.accepted(); }, undefined, attempt.refused);
+			return send({ type: "thinking", problemCallId: target.problem.occurrence.toolCallId, occurrence: target.problem.occurrence, text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) }, () => { clear(captured); thinkingPhotos.accepted(sentPhotos); attempt.accepted(); }, undefined, attempt.refused);
 		});
 	};
 	const pluginProblemTarget = (): Extract<PluginSubmissionTarget, { type: "plugin-problem-submission" }> | undefined => {
@@ -830,13 +836,14 @@ export function Chat({
 		if (!target || pendingRef.current || pluginOwnsDock || activeProblemRef.current || compacting) return Promise.resolve(false);
 		if (!busyRef.current && zeroKeys) { setSetupOpen(true); return Promise.resolve(false); }
 		if (!busyRef.current && selectedModelUnavailable(catalog, selectedModel)) { openModelPicker(); return Promise.resolve(false); }
-		let captured = "", capturedRevision = 0;
-		return runSubmission(target, () => { capturedRevision = composerEditRevision.current; return { type: "text", content: { text: captured = supplied ?? textRef.current.trim(), images: [] } }; }, () => submissionLive.current.ready && !pendingQuestionOf(submissionLive.current.nativeMessages) && !pendingPluginQuestionOf(submissionLive.current.nativeMessages) && !activeProblemOf(submissionLive.current.nativeMessages), async (prepared, attempt) => {
+		let captured = "", capturedRevision = 0, sentPhotos: DraftPhoto[] = [];
+		// Draft photos go with the composer's own text, never a supplied one.
+		return runSubmission(target, () => { capturedRevision = composerEditRevision.current; sentPhotos = supplied === undefined ? replyPhotos.snapshot() : []; return { type: "text", content: { text: captured = supplied ?? textRef.current.trim(), images: sentPhotos } }; }, () => submissionLive.current.ready && !pendingQuestionOf(submissionLive.current.nativeMessages) && !pendingPluginQuestionOf(submissionLive.current.nativeMessages) && !activeProblemOf(submissionLive.current.nativeMessages), async (prepared, attempt) => {
 			if (prepared.type !== "text") return false;
 			if (!prepared.content.text.trim() && !prepared.content.images.length) throw new Error("Message text or images are required. Your input has been kept.");
 			if (beforePost && !beforePost(captured)) { attempt.cancel(); return false; }
 			draftRef.current = captured;
-			const accepted = () => { if (composerEditRevision.current === capturedRevision && textRef.current.trim() === captured) applyText(""); openingAccepted?.(); attempt.accepted(); };
+			const accepted = () => { if (composerEditRevision.current === capturedRevision && textRef.current.trim() === captured) applyText(""); replyPhotos.accepted(sentPhotos); openingAccepted?.(); attempt.accepted(); };
 			attempt.deliver();
 			if (busyRef.current) return steer(prepared.content.text, prepared.content.images, accepted, attempt.refused);
 			return send({ type: "text", text: prepared.content.text, ...(prepared.content.images.length ? { images: prepared.content.images.map(image => ({ ...image })) } : {}) }, accepted, undefined, attempt.refused);
@@ -2077,7 +2084,8 @@ export function Chat({
 					onPrepareBuiltin={prepareBuiltin}
 					onBuiltinPendingInput={question => { const target = builtinTarget(question); return !!target && !!pluginManager?.hasPendingSubmissionInput(target); }}
 					onPrepareThinking={prepareThinking}
-					pendingThinkingInput={pendingThinkingInput}
+					pendingThinkingInput={pendingThinkingInput || thinkingPhotos.photos.length > 0}
+					thinkingPhotos={thinkingPhotos}
 					onPreparePluginQuestion={preparePluginQuestion}
 					preparing={submissionRunner.occupied}
 					preparationStatus={<>
@@ -2149,7 +2157,8 @@ export function Chat({
 							// only detach our view.
 							busy={busy}
 							value={textRef.current}
-							pendingInput={pendingTextInput}
+							pendingInput={pendingTextInput || replyPhotos.photos.length > 0}
+							photos={replyPhotos}
 							revision={composerDraftRevision}
 							onChange={recordComposerText}
 							inputRef={composerInputRef}
@@ -2415,7 +2424,7 @@ function TranscriptElementReporter({ onElement }: { onElement: (element: HTMLEle
 export function DockOverlay({
 	viewReader, viewTargets, unavailableOccurrence, statsPortalHostRef,
 	pending,
-	onPrepareBuiltin, onBuiltinPendingInput, onPrepareThinking, pendingThinkingInput, onPreparePluginQuestion, preparing, preparationStatus,
+	onPrepareBuiltin, onBuiltinPendingInput, onPrepareThinking, pendingThinkingInput, thinkingPhotos, onPreparePluginQuestion, preparing, preparationStatus,
 	pluginQuestion, pluginDraft, pluginAvailable, pluginReady, onPluginMicAvailable, onPluginSend, onPluginDismiss, unreadablePlugin, reconciliation, onRetrySync,
 	initialQuestionDraft,
 	onSaveQuestionDraft,
@@ -2454,6 +2463,8 @@ export function DockOverlay({
 	onBuiltinPendingInput: (question: QuestionData) => boolean;
 	onPrepareThinking: PrepareThinkingSubmission;
 	pendingThinkingInput: boolean;
+	/** The practice box's draft photos (components/draft-photos.tsx). */
+	thinkingPhotos?: DraftPhotos;
 	onPreparePluginQuestion: PreparePluginQuestionSubmission;
 	preparing: boolean;
 	preparationStatus: React.ReactNode;
@@ -3021,6 +3032,7 @@ export function DockOverlay({
 									onSubmit={onSubmitThinking}
 									onPrepareSubmission={onPrepareThinking}
 									hasPendingInput={pendingThinkingInput}
+									photos={thinkingPhotos}
 									preparing={preparing}
 									onEscape={dictationCancel}
 									compactionRunning={compactionRunning}

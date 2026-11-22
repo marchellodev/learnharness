@@ -51,6 +51,17 @@ contextBridge.exposeInMainWorld("lh", {
 	getPathForFile: (file) => webUtils.getPathForFile(file),
 	chooseAttachmentFolder: () => ipcRenderer.invoke("lh:attachment:pick", "folder"),
 	openPluginsFolder: () => ipcRenderer.invoke("lh:plugins:open-folder"),
+	// macOS: the paperclip's native menu (electron/continuity-camera.cjs) —
+	// Files…/Folder… return paths only; iPhone photos arrive later through
+	// onCameraImage as base64 JPEG. {kind:"unavailable"} without the addon.
+	...(process.platform === "darwin" ? {
+		attachmentMenu: (x, y) => ipcRenderer.invoke("lh:attachment-menu", { x, y }),
+		onCameraImage: (cb) => {
+			const listener = (_event, image) => cb(image);
+			ipcRenderer.on("lh:camera-image", listener);
+			return () => ipcRenderer.removeListener("lh:camera-image", listener);
+		},
+	} : {}),
 	...(process.argv?.includes("--lh-web-subscriptions") ? {
 		subscriptionTransport: "web",
 		openSubscriptionBrowser: (action) => ipcRenderer.invoke("lh:subscriptions:web-browser", action),

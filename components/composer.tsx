@@ -5,6 +5,7 @@ import { ArrowRightIcon, CornerDownLeftIcon, SquareIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { PathInput } from "@/components/path-input";
 import { AttachFilesButton } from "@/components/attach-files-button";
+import { DraftPhotoTray, type DraftPhotos } from "@/components/draft-photos";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 
@@ -61,6 +62,7 @@ export function ChatSessionComposer({
 	nextProblem,
 	onNext,
 	pendingInput = false,
+	photos,
 }: {
 	busy: boolean;
 	value: string;
@@ -77,6 +79,8 @@ export function ChatSessionComposer({
 	nextProblem?: boolean;
 	onNext?: () => void;
 	pendingInput?: boolean;
+	/** Draft photos (iPhone camera): shown above the field, sent with the text. */
+	photos?: DraftPhotos;
 }) {
 	const [draft, setDraft] = useState(value);
 	useLayoutEffect(() => { setDraft(value); }, [revision, value]);
@@ -86,7 +90,8 @@ export function ChatSessionComposer({
 		onChange(next);
 	}, [onChange]);
 
-	return (
+	return (<>
+		{photos && <DraftPhotoTray photos={photos.photos} error={photos.error} onRemove={photos.remove} onRotate={photo => void photos.rotate(photo)} />}
 		<Composer
 			busy={busy}
 			value={draft}
@@ -100,8 +105,9 @@ export function ChatSessionComposer({
 			placeholder={placeholder}
 			nextProblem={nextProblem}
 			onNext={onNext}
+			onPhoto={photos?.add}
 		/>
-	);
+	</>);
 }
 
 export function Composer({
@@ -119,6 +125,7 @@ export function Composer({
 	onNext,
 	defaultDropTarget = true,
 	fileInsertion = true,
+	onPhoto,
 }: {
 	busy: boolean;
 	value: string;
@@ -147,6 +154,8 @@ export function Composer({
 	/** Neutral plugin composers opt out without changing core defaults. */
 	defaultDropTarget?: boolean;
 	fileInsertion?: boolean;
+	/** Photos from the paperclip's iPhone camera (macOS); absent = no camera. */
+	onPhoto?: (image: import("@earendil-works/pi-ai").ImageContent) => void;
 }) {
 	const controller = useOptionalInteractionLayers();
 	const act = () => {
@@ -197,7 +206,7 @@ export function Composer({
 				autoFocus={autoFocus}
 				className="field-sizing-content lh-input max-h-48 min-h-10 flex-1 resize-none bg-transparent px-2.5 py-2 outline-none placeholder:text-muted-foreground"
 			/>
-			<AttachFilesButton editorRef={editorRef} />
+			<AttachFilesButton editorRef={editorRef} onPhoto={onPhoto} />
 			{/* The button follows the text (owner report 2026-10-03): while
 				 a turn runs WITH text typed it stays the SEND affordance
 				 (click = steer — steering must be clickable, not Enter-only);

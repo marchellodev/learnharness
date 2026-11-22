@@ -79,6 +79,9 @@ declare global {
 			chooseAttachmentFolder?: () => Promise<string | null>;
 			/** Open only the app-owned community plugins directory. */
 			openPluginsFolder?: () => Promise<void>;
+			/** macOS: the paperclip's native menu — paths, or an iPhone photo later via onCameraImage. */
+			attachmentMenu?: (x: number, y: number) => Promise<{ kind: "none" | "unavailable" } | { kind: "files"; paths: string[] } | { kind: "folder"; path: string }>;
+			onCameraImage?: (cb: (image: { mimeType: "image/jpeg"; data: string }) => void) => () => void;
 			/** External Next desktop-dev uses the server's web connections. */
 			subscriptionTransport?: "desktop" | "web";
 			openSubscriptionBrowser?: (action: string) => Promise<void>;

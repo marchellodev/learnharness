@@ -3,6 +3,7 @@
 import { cloneElement, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactElement, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { PaperclipIcon } from "lucide-react";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { directoryReferencePath, quoteFilePath } from "@/src/core";
 import { Hint } from "@/components/ui/hint";
 import { INSERT_FILE_PATHS_EVENT } from "@/components/path-input";
@@ -49,6 +50,20 @@ function useDesktopPaths(): boolean {
 	return useSyncExternalStore(noSubscribe, () => Boolean(window.lh?.getPathForFile), () => false);
 }
 
+/* Only the paperclip that opened the native menu takes the photo: it
+ * arrives after the menu has closed, whenever the learner confirms on the
+ * phone. */
+let cameraTarget: ((image: ImageContent) => void) | null = null;
+
+/** The native menu's file paths, through the same validity rule as drops. */
+export function validPaths(paths: readonly string[]): string[] {
+	return paths.filter(path => { try { quoteFilePath(path); return true; } catch { return false; } });
+}
+
+function useNativeMenu(): boolean {
+	return useSyncExternalStore(noSubscribe, () => Boolean(window.lh?.attachmentMenu), () => false);
+}
+
 /** The choice menu owns Escape with the same layer law as MenuShell, while
  * retaining its paperclip/composer-specific geometry. Mount separately so a
  * closed button remains safe in standalone/static renders. Notices are passive. */
@@ -81,10 +96,17 @@ function AttachmentPopup({ anchorRef, rootRef, open, close, children }: {
  * folder choice returns the directory itself, including an empty directory.
  * aria-disabled, not disabled, so the tooltip still shows.
  */
-export function AttachFilesButton({ editorRef }: { editorRef: React.RefObject<HTMLDivElement | null> }) {
+export function AttachFilesButton({ editorRef, onPhoto }: {
+	editorRef: React.RefObject<HTMLDivElement | null>;
+	/** Photos taken with a nearby iPhone (macOS, Continuity Camera): when
+	 *  given and the desktop bridge has the native menu, the paperclip opens
+	 *  it — Files…, Folder… and the phone's camera — instead of the popup. */
+	onPhoto?: (image: ImageContent) => void;
+}) {
 	const controller = useOptionalInteractionLayers();
 	const pickerRef = useRef<HTMLInputElement>(null);
 	const desktop = useDesktopPaths();
+	const nativeMenu = useNativeMenu() && !!onPhoto;
 	const buttonRef = useRef<HTMLButtonElement>(null);
 	const popupRef = useRef<HTMLDivElement>(null);
 	const choosingFolder = useRef(false);
@@ -124,6 +146,34 @@ export function AttachFilesButton({ editorRef }: { editorRef: React.RefObject<HT
 		document.addEventListener("pointerdown", dismissOutside);
 		return () => document.removeEventListener("pointerdown", dismissOutside);
 	}, [open, notice, controller]);
+	const takePhoto = useRef<(image: ImageContent) => void>(() => {});
+	useEffect(() => { takePhoto.current = image => onPhoto?.(image); });
+	useEffect(() => {
+		if (!onPhoto) return;
+		const unsubscribe = window.lh?.onCameraImage?.(({ mimeType, data }) => {
+			if (cameraTarget === takePhoto.current) cameraTarget({ type: "image", mimeType, data });
+		});
+		return () => { unsubscribe?.(); if (cameraTarget === takePhoto.current) cameraTarget = null; };
+	}, [onPhoto]);
+	const insertPaths = (editor: HTMLDivElement | null, paths: string[]) => {
+		if (paths.length && editor?.isConnected && editor === editorRef.current) editor.dispatchEvent(new CustomEvent(INSERT_FILE_PATHS_EVENT, { detail: paths }));
+	};
+	/** false → no native menu here; the caller opens the popup instead. */
+	const openNativeMenu = async (): Promise<boolean> => {
+		const menu = nativeMenu ? window.lh?.attachmentMenu : undefined;
+		const button = buttonRef.current;
+		if (!menu || !button) return false;
+		const editor = editorRef.current;
+		const rect = button.getBoundingClientRect();
+		cameraTarget = takePhoto.current;
+		try {
+			const picked = await menu(rect.left, rect.top - 4);
+			if (picked.kind === "unavailable") return false;
+			if (picked.kind === "files") insertPaths(editor, validPaths(picked.paths));
+			else if (picked.kind === "folder") insertPaths(editor, [directoryReferencePath(picked.path)]);
+		} catch { setNotice("Could not open the attachment menu. Try again."); }
+		return true;
+	};
 	const chooseFolder = async () => {
 		if (choosingFolder.current) return;
 		const editor = editorRef.current;
@@ -156,7 +206,7 @@ export function AttachFilesButton({ editorRef }: { editorRef: React.RefObject<HT
 					e.currentTarget.value = ""; // allow re-picking the same file
 				}}
 			/>
-			<Hint label={desktop ? "Attach files or a folder" : BROWSER_NOTICE}>
+			<Hint label={!desktop ? BROWSER_NOTICE : nativeMenu ? "Attach files or a folder, or take a photo with your iPhone" : "Attach files or a folder"}>
 				<button
 					ref={buttonRef}
 					type="button"
@@ -165,7 +215,12 @@ export function AttachFilesButton({ editorRef }: { editorRef: React.RefObject<HT
 					aria-haspopup="menu"
 					aria-expanded={open}
 					data-testid="attach-files"
-					onClick={() => { if (desktop) { setNotice(""); setOpen(!open); } }}
+					onClick={() => {
+						if (!desktop) return;
+						setNotice("");
+						if (open) { setOpen(false); return; }
+						void openNativeMenu().then(native => { if (!native) setOpen(true); });
+					}}
 					className="flex size-10 shrink-0 items-center justify-center rounded-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground"
 				>
 					<PaperclipIcon className="size-4" />
