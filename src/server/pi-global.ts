@@ -20,7 +20,7 @@
  * engine/picker path already loads.
  */
 
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -52,7 +52,7 @@ import { effectiveSettings } from "./stores.ts";
 // ─── The pi CLI ──────────────────────────────────────────────────────────────
 
 const CLI_PROBE_MS = 60_000;
-let cliProbe: { at: number; path: string | null } | undefined;
+let cliProbe: { at: number; path: string | null; agentDir?: string | null } | undefined;
 
 /** The pi CLI, or null. A GUI-launched app has a minimal PATH, so the
  *  usual install locations are probed after PATH (PI_BIN overrides).
@@ -93,6 +93,34 @@ export function findPiCli(): string | null {
 	return found;
 }
 
+/** The agent dir the pi CLI reports for itself, or null. A wrapper that
+ *  runs pi with its own --agent-dir (ai: ~/.local/share/ai/pi/agent)
+ *  prints it for `--ai-agent-dir`; plain pi rejects the flag, and an npm
+ *  install (a JS entry) is always plain pi, so it isn't asked. Asked once
+ *  per CLI probe. */
+function cliAgentDir(): string | null {
+	const cli = findPiCli();
+	if (!cli || !cliProbe) return null;
+	if (cliProbe.agentDir !== undefined) return cliProbe.agentDir;
+	let dir: string | null = null;
+	if (!/\.[cm]?js$/.test(cli)) {
+		try {
+			const out = execFileSync(cli, ["--ai-agent-dir"], { encoding: "utf-8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+			if (path.isAbsolute(out) && fs.statSync(out).isDirectory()) dir = out;
+		} catch {
+			/* plain pi, or no answer */
+		}
+	}
+	cliProbe.agentDir = dir;
+	return dir;
+}
+
+/** The directory used when the setting is empty: what the pi CLI reports,
+ *  else Pi's default. */
+function defaultPiDir(): string {
+	return cliAgentDir() ?? PI_DEFAULT_DIR;
+}
+
 /** How to run pi: a JS entry runs on THIS process's runtime (real node in
  *  dev; the app binary under ELECTRON_RUN_AS_NODE when packaged — its
  *  `#!/usr/bin/env node` would find no node on a GUI PATH), carrying over
@@ -114,7 +142,7 @@ function piCommand(cli: string, args: string[]): [string, string[]] {
 export function piSetup(): PiGlobalSetup | null {
 	if (envKeysIgnored() || !findPiCli()) return null;
 	const { enabled, dir } = effectiveSettings().pi;
-	return enabled ? piGlobalStore.read(dir ?? PI_DEFAULT_DIR) : null;
+	return enabled ? piGlobalStore.read(dir ?? defaultPiDir()) : null;
 }
 
 /** Does the app itself hold a key for this provider (env or its own
@@ -349,7 +377,7 @@ export function piSetupStatus(): PiSetupStatus {
 	const status: PiSetupStatus = {
 		available: cli !== null && !envKeysIgnored(),
 		enabled: enabled && cli !== null,
-		dir: dir ?? PI_DEFAULT_DIR,
+		dir: dir ?? defaultPiDir(),
 		resolvedDir: setup?.dir ?? null,
 		found: setup?.found ?? false,
 		providers: [],
